@@ -31,6 +31,8 @@ Subscription estimates learn from changes in your own reported limits. A model w
 
 ## Quick start
 
+**New in 1.1** · [Connect a Docker controller](docs/setup.md#choose-where-each-provider-runs) and [configure daily alerts](docs/setup.md#daily-controls). Run `node cli.mjs check codex --top 3` to see the daily plan, projected exhaustion and leading sessions.
+
 Use Node.js 22.16 or newer. No runtime packages are required for reports or the Codex adapter.
 
 ```sh

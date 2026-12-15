@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { assess, alert } from "./lib/daily.mjs";
+import { connection } from "./lib/connect.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +24,11 @@ const {
   allowPositionals: true,
   options: Object.fromEntries(
     [
+      "top",
+      "container",
+      "user",
+      "home",
+      "app",
       "days",
       "scope",
       "group",
@@ -37,7 +44,12 @@ const {
       "machine",
     ]
       .map((k) => [k, { type: "string" }])
-      .concat(["notify", "wait", "json"].map((k) => [k, { type: "boolean" }])),
+      .concat(
+        ["local", "notify", "wait", "json"].map((k) => [
+          k,
+          { type: "boolean" },
+        ]),
+      ),
   ),
 });
 if (cmd === "install") {
@@ -61,11 +73,16 @@ if (cmd === "install") {
 }
 if (
   !["codex", "claude"].includes(p) ||
-  !["check", "report", "quote", "hook", "project"].includes(cmd)
+  !["connect", "check", "report", "quote", "hook", "project"].includes(cmd)
 )
   fail(
-    "node cli.mjs check|report|quote|hook|project codex|claude or node cli.mjs install",
+    "node cli.mjs connect|check|report|quote|hook|project codex|claude or node cli.mjs install",
   );
+const remote = connection(base, p, cmd, o);
+if (cmd === "connect") {
+  print(remote);
+  process.exit();
+}
 const cfgPath = path.join(base, "config.json");
 const cfg = fs.existsSync(cfgPath) ? read(cfgPath) : {};
 const settings = cfg[p] || {},
@@ -77,6 +94,19 @@ if (
   policy.warn > 100
 )
   fail("Require 0 <= reserve < warn <= 100");
+const thresholds = policy.dailyAlerts ?? [70, 90, 100, 150];
+if (
+  !Array.isArray(thresholds) ||
+  thresholds.length !== 4 ||
+  !thresholds.every(
+    (x, i) => Number.isFinite(x) && x > (thresholds[i - 1] ?? 0),
+  ) ||
+  (policy.dailyCap !== undefined &&
+    (!Number.isFinite(policy.dailyCap) ||
+      policy.dailyCap <= 0 ||
+      policy.dailyCap > 100))
+)
+  fail("Invalid dailyAlerts or dailyCap");
 const dir = path.join(base, hash(settings.account || "default"), p);
 fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 const historyFile = path.join(dir, "history.jsonl");
@@ -94,117 +124,10 @@ if (!["weekly", "five_hour"].includes(period)) fail("Invalid period");
 const scope = o.scope || "account";
 if (!["account", "spark", "review", "sonnet", "opus", "haiku"].includes(scope))
   fail("Invalid scope");
-if (cmd === "project") {
-  print({ project: hash(process.cwd()) });
-  process.exit();
-}
-if (cmd === "check" || cmd === "hook") {
-  let adapter = settings.adapter || {
-    command: process.execPath,
-    args: [
-      local("lib/" + p + "-worker.mjs"),
-      ...(settings.binary ? [settings.binary] : []),
-    ],
-  };
-  if (p === "claude" && settings.binary && !settings.adapter)
-    adapter.env = { USAGE_CLAUDE_BINARY: settings.binary };
-  if (settings.providerFile)
-    adapter = read(settings.providerFile).providers.find((v) => v.id === p);
-  const v = await check(
-    p,
-    scope,
-    dir,
-    adapter,
-    policy,
-    o.wait && cmd === "check",
-  );
-  const time = Date.parse(v.checkedAt);
-  const observations = v.windows
-    .filter((w) => w.scope === "account" && w.remainingPercent !== null)
-    .map((w) =>
-      JSON.stringify({
-        time,
-        period: w.period,
-        left: w.remainingPercent,
-        reset: w.resetsAt,
-      }),
-    );
-  if (observations.length && history().at(-1)?.time !== time)
-    fs.appendFileSync(historyFile, observations.join("\n") + "\n", {
-      mode: 0o600,
-    });
-  const action = v.budget.action;
-  const advice = {
-    continue: "Proceed within budget.",
-    conserve:
-      "Tell the user. Narrow context and batch checks. Avoid speculative calls.",
-    wait:
-      "Tell the user. Save progress and run check " +
-      p +
-      " --scope " +
-      scope +
-      " --wait before more model work.",
-    unavailable: "Limits unavailable. Verify login and defer expensive calls.",
-  };
-  const message = [
-    "QuotaPilot",
-    p,
-    ...v.windows.map((w) =>
-      [
-        w.scope,
-        w.period,
-        w.remainingPercent === null ? "unknown" : w.remainingPercent + "%",
-        w.resetsAt,
-      ].join(" "),
-    ),
-    action,
-    v.budget.reason,
-    advice[action],
-  ].join(" | ");
-  if (o.notify) {
-    const state = path.join(dir, scope + ".sent");
-    const key = [
-      action,
-      v.budget.reason,
-      ...v.windows.map((w) => Math.round(Date.parse(w.resetsAt) / 60000)),
-    ].join(":");
-    if (!fs.existsSync(state) || fs.readFileSync(state, "utf8") !== key) {
-      if (action !== "continue") {
-        const token = process.env.QUOTAPILOT_BOT_TOKEN,
-          chat_id = process.env.QUOTAPILOT_CHAT_ID;
-        if (!token || !chat_id) fail("Missing Telegram environment");
-        const result = await fetch(
-          "https://api.telegram.org/bot" + token + "/sendMessage",
-          {
-            method: "POST",
-            redirect: "error",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ chat_id, text: message }),
-            signal: AbortSignal.timeout(10000),
-          },
-        )
-          .then((r) => r.json())
-          .catch(() => null);
-        if (!result?.ok) fail("Telegram delivery failed");
-      }
-      fs.writeFileSync(state, key, { mode: 0o600 });
-    }
-  }
-  if (cmd === "hook")
-    print({
-      systemMessage: message,
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
-        additionalContext: message,
-      },
-    });
-  else print(v);
-  if (v.status === "unavailable" && cmd === "check") process.exitCode = 2;
-} else {
+const top = Number(o.top ?? 0);
+if (!Number.isInteger(top) || top < 0 || top > 20) fail("Use --top 1 to 20");
+async function ledger(since, period) {
   const rates = { ...read(local("rates.json")), ...cfg.rates };
-  const days = Number(o.days || 7);
-  if (!Number.isFinite(days) || days <= 0) fail("Invalid days");
-  const since = Date.now() - days * 86400000;
   const roots = settings.sources || [
     {
       actor: "local",
@@ -246,6 +169,106 @@ if (cmd === "check" || cmd === "hook") {
         });
       }
   }
+
+  return { rows, samples, errors, scanned };
+}
+if (cmd === "project") {
+  print({ project: hash(process.cwd()) });
+  process.exit();
+}
+if (cmd === "check" || cmd === "hook") {
+  let adapter = settings.adapter || {
+    command: process.execPath,
+    args: [
+      local("lib/" + p + "-worker.mjs"),
+      ...(settings.binary ? [settings.binary] : []),
+    ],
+  };
+  if (p === "claude" && settings.binary && !settings.adapter)
+    adapter.env = { USAGE_CLAUDE_BINARY: settings.binary };
+  if (!remote && settings.providerFile)
+    adapter = read(settings.providerFile).providers.find((v) => v.id === p);
+  const v =
+    remote ??
+    (await check(p, scope, dir, adapter, policy, o.wait && cmd === "check"));
+  const time = Date.parse(v.checkedAt);
+  const observations = v.windows
+    .filter((w) => w.scope === "account" && w.remainingPercent !== null)
+    .map((w) =>
+      JSON.stringify({
+        time,
+        period: w.period,
+        left: w.remainingPercent,
+        reset: w.resetsAt,
+      }),
+    );
+  if (!remote) assess(v, history(), policy);
+  if (!remote && observations.length && history().at(-1)?.time !== time)
+    fs.appendFileSync(historyFile, observations.join("\n") + "\n", {
+      mode: 0o600,
+    });
+  if (!remote && top && v.daily) {
+    const ledgerDay = await ledger(Date.parse(v.daily.from), "weekly");
+    v.topSessions = group(
+      ledgerDay.rows.filter((r) => r.time <= time),
+      ["session", "model"],
+    )
+      .slice(0, top)
+      .map(({ session, model, pricedUSD, calls, unpriced }) => ({
+        session,
+        model,
+        pricedUSD,
+        calls,
+        unpriced,
+      }));
+    v.skippedLines = ledgerDay.errors;
+  }
+  const { notify, message, state: key } = alert(v, scope);
+  if (o.notify) {
+    const state = path.join(dir, scope + ".sent");
+    if (!fs.existsSync(state) || fs.readFileSync(state, "utf8") !== key) {
+      if (notify) {
+        const token = process.env.QUOTAPILOT_BOT_TOKEN,
+          chat_id = process.env.QUOTAPILOT_CHAT_ID;
+        if (!token || !chat_id) fail("Missing Telegram environment");
+        const result = await fetch(
+          "https://api.telegram.org/bot" + token + "/sendMessage",
+          {
+            method: "POST",
+            redirect: "error",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ chat_id, text: message }),
+            signal: AbortSignal.timeout(10000),
+          },
+        )
+          .then((r) => r.json())
+          .catch(() => null);
+        if (!result?.ok) fail("Telegram delivery failed");
+      }
+      fs.writeFileSync(state, key, { mode: 0o600 });
+    }
+  }
+  if (cmd === "hook")
+    print({
+      ...(notify ? { systemMessage: message } : {}),
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: message,
+      },
+    });
+  else print(v);
+  if (v.status === "unavailable" && cmd === "check") process.exitCode = 2;
+} else {
+  const days = Number(o.days || 7);
+  if (!Number.isFinite(days) || days <= 0) fail("Invalid days");
+  const since = Date.now() - days * 86400000;
+  const {
+    rows: allRows,
+    samples,
+    errors,
+    scanned,
+  } = await ledger(since, period);
+  let rows = allRows;
   const observations = history().filter(
     (h) => h.time >= since && h.period === period,
   );
@@ -311,11 +334,11 @@ if (cmd === "check" || cmd === "hook") {
       observedLeft: left,
       calibration,
       total: group(rows, [])[0] || null,
-      groups,
+      groups: top ? groups.slice(0, top) : groups,
     };
     if (o.json) print(report);
     else {
-      console.table(groups);
+      console.table(report.groups);
       print({ ...report, groups: groups.length });
     }
   }

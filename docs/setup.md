@@ -1,5 +1,27 @@
 # Connect your tools
 
+## Choose where each provider runs
+
+Local is the default. If Claude runs inside Docker, install QuotaPilot and its Claude SDK there first. Sign in as the same user who runs Claude. Keep the application directory, the user's home and the profile persistent across upgrades. Replace these example values with your own container, user, home and absolute CLI path. Use the same QuotaPilot version on both sides.
+
+```sh
+docker exec -u dev -e HOME=/home/dev ai-box node /opt/quotapilot/cli.mjs check claude
+node cli.mjs connect claude --container ai-box --user dev --home /home/dev --app /opt/quotapilot/cli.mjs
+node cli.mjs check claude --top 3
+node cli.mjs report claude --days 7 --group model --top 5
+node cli.mjs check codex
+```
+
+The host saves a private per-provider route in QUOTAPILOT_HOME. Use `node cli.mjs connect claude --local` to remove it. Only configure a route on the caller. Docker runs Node under the selected account. Checks, forecasts, local configuration, transcript indexing and history live inside the container. Telegram credentials and delivery stay on the host. A failed connection returns unavailable and never silently switches accounts. Only use trusted containers. The host needs Docker access. A user without Docker access can run the CLI directly inside the controller or use SSH as described below.
+
+## Daily controls
+
+Add `"dailyCap": 15, "dailyAlerts": [70, 90, 100, 150]` inside policy for a maximum of 15 weekly percentage points per day. Omit dailyCap for fully dynamic pacing. The first threshold advises the agent, the second warns the user, the third conserves and the fourth signals critical overuse. Low balances and unsafe weekly pace can independently trigger warnings. Missing data alone does not send repeated Telegram reminders.
+
+Quota days start at the weekly reset hour. Day one assumes a full weekly balance. Later days count from the first observation of that day and flag partial coverage. The target uses available points above reserve divided by days remaining at the baseline, with a minimum divisor of one. The sustainable pace is recalculated from the latest balance. After six hours, forecasts extend the average weekly burn rate and show projected reserve or exhaustion only when earlier than reset.
+
+Use `check codex --notify --top 3` for alerts including the leading session hashes, models and API estimates. Omit --top to avoid transcript scans and keep session details private. Run scheduled checks under the same account. The assistant can explain and adapt to the result without sending any external notification.
+
 ## Local profiles
 
 Start with `node cli.mjs check codex` on a machine with a signed-in Codex CLI. On Windows set binary to the native executable. For Claude run `npm install --no-save --package-lock=false @anthropic-ai/claude-agent-sdk` in the checkout and authenticate Claude Code as the same OS user. Use `node cli.mjs check claude`. The SDK usage method is experimental. To reuse an installed SDK, set USAGE_SDK_ANCHOR to an absolute package.json from which Node can resolve it.
