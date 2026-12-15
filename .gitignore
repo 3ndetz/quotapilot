@@ -1,0 +1,9 @@
+node_modules/
+*.jsonl
+*.db*
+.env*
+config.json
+*.zip
+*.tgz
+*.log
+.DS_Store

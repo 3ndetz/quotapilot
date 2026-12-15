@@ -1,0 +1,16 @@
+{
+  "name": "quotapilot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "quotapilot": "cli.mjs"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.16"
+  },
+  "license": "MIT"
+}
